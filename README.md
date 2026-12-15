@@ -316,8 +316,8 @@ all agree before anything runs there:
 3. **The target's own policy allows it.** On the target, the key is a forced command:
 
    ```
-   # ~cognate/.ssh/authorized_keys (root-owned, so the account can't add keys)
-   restrict,command="/opt/armamentarium/bin/arma-exec-shim",from="192.0.2.20,100.64.0.20" ssh-ed25519 AAAA... cognate@caller
+   # ~cognate/.ssh/authorized_keys (root-owned)
+   restrict,command="/opt/armamentarium/bin/arma-exec-shim",from="192.0.2.20" ssh-ed25519 AAAA... cognate@caller
    ```
 
    The shim reads the request from `SSH_ORIGINAL_COMMAND` (`{"v":1,"argv":[...]}`),
@@ -330,7 +330,9 @@ all agree before anything runs there:
 The ssh call is fixed: the dedicated key (`~/.ssh/cognate_ed25519`) only, batch mode, no
 agent or port forwarding, no connection sharing, a 10-second connect timeout, and the host
 after `--`. Your `~/.ssh/config` still decides how to reach the host (aliases, proxies).
-An asleep or offline machine comes back as *unreachable*, not as a failure of the command.
+A direct LAN connection works. Use the caller's LAN address in `from=` and make sure the
+host name passed to Arma selects the target's LAN address. This setup was tested on Debian
+13 with Armamentarium installed directly from GitHub and Tailscale disconnected.
 
 Target setup (as root on the target):
 
@@ -339,10 +341,43 @@ adduser --system --group --home /var/lib/cognate --shell /bin/sh cognate
 install -d -o root -g root -m 0755 /var/lib/cognate/.ssh
 # put the restricted key line above into /var/lib/cognate/.ssh/authorized_keys, mode 0644
 python3 -m venv /opt/armamentarium
-/opt/armamentarium/bin/pip install --no-deps <armamentarium source>   # shim is stdlib only
+/opt/armamentarium/bin/pip install --no-deps \
+  'git+https://github.com/uncletallest-productions/armamentarium'
 install -d -o root -g root -m 0755 /etc/arma-exec
-install -o root -g root -m 0644 config/arma-exec.example.json /etc/arma-exec/exec.json
 ```
+
+### First remote test
+
+1. If you need a caller key, create it with
+   `ssh-keygen -t ed25519 -f ~/.ssh/cognate_ed25519 -N '' -C cognate@caller`.
+   Put the public half on the target using the restricted key line above. Verify the
+   target's SSH host key from the caller before relying on batch mode.
+2. On the target, save this as `/etc/arma-exec/exec.json`, owned by `root:root` with
+   mode `0644`. For an existing policy, add the rule to the existing `rules` object.
+
+   ```json
+   {
+     "version": 1,
+     "rules": {
+       "uptime": {
+         "mode": "always",
+         "argv": ["uptime"]
+       }
+     }
+   }
+   ```
+
+3. On the caller, add the same rule to `~/.config/armamentarium/exec.json` with
+   `"hosts": ["nas"]`, using your target's actual host name or SSH alias. Call
+   `arma_exec` with `{"host": "nas", "argv": ["uptime"]}`. Expect `allowed: true`,
+   `exit_code: 0`, and the target's uptime in `stdout`.
+
+| Result | Where to check |
+|---|---|
+| Rule does not apply on the remote host | Add the target name to the caller rule's `hosts`. A wildcard alone applies only to local calls. |
+| `Permission denied (publickey,password)` | Check the target account, installed public key, and whether the caller's actual source address matches `from=`. |
+| SSH exit `127` and `arma-exec-shim: not found` | Check `/opt/armamentarium/bin/arma-exec-shim` on the target and the path in the forced command. |
+| Target policy unreadable with a JSON parse error | Run `python3 -m json.tool /etc/arma-exec/exec.json` on the target and fix the reported line. |
 
 ---
 
