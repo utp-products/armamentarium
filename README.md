@@ -7,6 +7,8 @@
        alt="Armamentarium — Real access to your machines, on your terms.">
 </picture>
 
+[![License: MIT](https://img.shields.io/badge/license-MIT-B86B00)](LICENSE) [![Platform: Linux](https://img.shields.io/badge/platform-Linux-555)](#install) [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB)](#install) 
+
 armamentarium is a host-side MCP server and CLI for people who run Claude (or any MCP
 client) against their own Linux machines. It provides:
 
