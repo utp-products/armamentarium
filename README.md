@@ -505,8 +505,13 @@ status|start|stop|restart`).
   (presence, master designation) on the shared store.
 - `arma packages apt sync-cache [--apply]`: previews new `.deb`s from this machine's
   apt cache. With `--apply`, it copies them into the offline pool and reindexes it.
-  It skips unreadable archives and the fleet's manual-only packages (`chatgpt` and
-  `nvidia-installer`) using each archive's `Package` field.
+  It skips unreadable archives and packages listed in `apt-manual-only.txt`, using
+  each archive's `Package` field. Keep that manifest in the offline repo's
+  `manifests/` directory with one Debian package name per line. Blank lines and
+  `#` comments are supported. The command checks the usual fleet manifest directories.
+  For another checkout, set `FLEET_MANIFESTS` to its manifests directory or set
+  `apt.manual_only_manifest` in `packages.json` to the file path. A missing or
+  unreadable manifest stops the sync.
 - `arma router status`: the router's view of its config, from the CLI.
 
 ---

@@ -20,11 +20,14 @@ class TestAptSyncCache(unittest.TestCase):
         self.cache.mkdir()
         self.pool = self.root / "pool"
         self.pool.mkdir()
+        self.manifest = self.root / "apt-manual-only.txt"
+        self.manifest.write_text("# Manually distributed installers\n\nlocal-desktop # fixture\nlocal-driver\n")
         self.config = self.root / "packages.json"
         self.config.write_text(json.dumps({"apt": {
             "host": "pool-host",
             "remote_repo_dir": str(self.pool),
             "cache_dir": str(self.cache),
+            "manual_only_manifest": str(self.manifest),
         }}))
 
     def build_deb(self, package, filename):
@@ -38,8 +41,8 @@ class TestAptSyncCache(unittest.TestCase):
                         str(self.cache / filename)], capture_output=True, check=True)
 
     def test_manual_only_packages_are_skipped_by_metadata(self):
-        self.build_deb("chatgpt", "renamed desktop.deb")
-        self.build_deb("nvidia-installer", "renamed driver.deb")
+        self.build_deb("local-desktop", "renamed desktop.deb")
+        self.build_deb("local-driver", "renamed driver.deb")
         self.build_deb("regular-package", "chatgpt-looking package.deb")
         (self.cache / "corrupt.deb").write_text("invalid archive")
 
@@ -59,8 +62,8 @@ class TestAptSyncCache(unittest.TestCase):
             self.assertEqual(list(self.pool.iterdir()), [])
             self.assertEqual(reindex, [])
             self.assertIn("chatgpt-looking package.deb", preview.rsync_output)
-            self.assertIn("manual-only package (chatgpt)", preview.rsync_output)
-            self.assertIn("manual-only package (nvidia-installer)", preview.rsync_output)
+            self.assertIn("manual-only package (local-desktop)", preview.rsync_output)
+            self.assertIn("manual-only package (local-driver)", preview.rsync_output)
             self.assertIn("corrupt.deb: unreadable", preview.rsync_output)
 
             packages.apt_sync_cache(self.config)
@@ -69,7 +72,7 @@ class TestAptSyncCache(unittest.TestCase):
         self.assertEqual(len(reindex), 1)
 
     def test_manual_only_cache_skips_transfer_and_reindex(self):
-        self.build_deb("chatgpt", "desktop.deb")
+        self.build_deb("local-desktop", "desktop.deb")
         with patch.object(packages.subprocess, "run", wraps=subprocess.run) as run:
             result = packages.apt_sync_cache(self.config)
 
@@ -77,3 +80,13 @@ class TestAptSyncCache(unittest.TestCase):
         self.assertIsNone(result.rsync_returncode)
         self.assertIsNone(result.reindex_returncode)
         self.assertIn("No eligible cached packages.", result.rsync_output)
+
+    def test_missing_or_invalid_manifest_stops_sync(self):
+        with patch.object(packages.subprocess, "run") as run:
+            self.manifest.unlink()
+            with self.assertRaisesRegex(packages.PackagesError, "cannot read"):
+                packages.apt_sync_cache(self.config)
+            self.manifest.write_text("two packages\n")
+            with self.assertRaisesRegex(packages.PackagesError, "invalid Debian package name"):
+                packages.apt_sync_cache(self.config)
+        run.assert_not_called()

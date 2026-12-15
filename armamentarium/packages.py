@@ -71,6 +71,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import subprocess
 from dataclasses import dataclass
@@ -79,8 +80,11 @@ from typing import Optional
 
 DEFAULT_CONFIG_PATH = Path("~/.config/armamentarium/packages.json").expanduser()
 
-# Keep these package names aligned with fleet-config/bin/harvest-apt-cache.sh.
-_MANUAL_ONLY_APT_PACKAGES = {"chatgpt", "nvidia-installer"}
+_MANIFEST_DIRS = (
+    Path.home() / "Datasets/Cubicles/Gubernaculum/Horreum/fleet-offline-repo/manifests",
+    Path("/srv/Archivum/Horreum/fleet-offline-repo/manifests"),
+)
+_MANUAL_ONLY_FILENAME = "apt-manual-only.txt"
 
 _APT_DEFAULTS = {
     "host": None,
@@ -88,6 +92,7 @@ _APT_DEFAULTS = {
     "remote_reindex_cmd": "sudo /usr/local/bin/update-fleet-repo",
     "cache_dir": "/var/cache/apt/archives",
     "ssh_identity": None,
+    "manual_only_manifest": None,
 }
 
 
@@ -122,6 +127,36 @@ def load_apt_config(config_path: Optional[Path] = None) -> dict:
             '(e.g. {"apt": {"host": "haphaestus"}})'
         )
     return cfg
+
+
+def _load_manual_only_packages(manifest_path: Optional[str]) -> set[str]:
+    if manifest_path:
+        path = Path(manifest_path).expanduser()
+    elif manifest_dir := os.environ.get("FLEET_MANIFESTS"):
+        path = Path(manifest_dir).expanduser() / _MANUAL_ONLY_FILENAME
+    else:
+        path = next((directory / _MANUAL_ONLY_FILENAME for directory in _MANIFEST_DIRS
+                     if (directory / _MANUAL_ONLY_FILENAME).is_file()), None)
+        if path is None:
+            raise PackagesError(
+                f"{_MANUAL_ONLY_FILENAME} not found. Set FLEET_MANIFESTS to the "
+                "offline repo's manifests directory or set apt.manual_only_manifest "
+                "in packages.json."
+            )
+
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError) as e:
+        raise PackagesError(f"cannot read apt manual-only manifest {path}: {e}") from e
+
+    packages = set()
+    for line_number, line in enumerate(lines, start=1):
+        package = line.partition("#")[0].strip()
+        if package:
+            if not re.fullmatch(r"[a-z0-9][a-z0-9+.-]+", package):
+                raise PackagesError(f"{path}:{line_number}: invalid Debian package name")
+            packages.add(package)
+    return packages
 
 
 @dataclass
@@ -161,6 +196,7 @@ def apt_sync_cache(config_path: Optional[Path] = None, dry_run: bool = False,
     skips the remote reindex entirely.
     """
     cfg = load_apt_config(config_path)
+    manual_only = _load_manual_only_packages(cfg["manual_only_manifest"])
     host = cfg["host"]
     cache_dir = Path(cfg["cache_dir"]).expanduser().absolute()
     if not cache_dir.is_dir():
@@ -182,7 +218,7 @@ def apt_sync_cache(config_path: Optional[Path] = None, dry_run: bool = False,
         package = metadata.stdout.strip()
         if metadata.returncode or not package:
             skipped.append(f"Skipping {archive.name}: unreadable .deb\n")
-        elif package in _MANUAL_ONLY_APT_PACKAGES:
+        elif package in manual_only:
             skipped.append(f"Skipping {archive.name}: manual-only package ({package})\n")
         else:
             filenames.append(archive.name)
