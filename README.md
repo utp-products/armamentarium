@@ -127,13 +127,13 @@ apt's Python.
 
 ```bash
 python3 -m venv ~/.venvs/armamentarium
-~/.venvs/armamentarium/bin/pip install git+https://github.com/uncletallest-productions/armamentarium
+~/.venvs/armamentarium/bin/pip install git+https://github.com/utp-products/armamentarium
 ```
 
 Or from a clone, which you'll want anyway for `bin/arma-grant` and the example configs:
 
 ```bash
-git clone https://github.com/uncletallest-productions/armamentarium ~/src/armamentarium
+git clone https://github.com/utp-products/armamentarium ~/src/armamentarium
 ~/.venvs/armamentarium/bin/pip install ~/src/armamentarium
 ```
 
@@ -342,7 +342,7 @@ install -d -o root -g root -m 0755 /var/lib/cognate/.ssh
 # put the restricted key line above into /var/lib/cognate/.ssh/authorized_keys, mode 0644
 python3 -m venv /opt/armamentarium
 /opt/armamentarium/bin/pip install --no-deps \
-  'git+https://github.com/uncletallest-productions/armamentarium'
+  'git+https://github.com/utp-products/armamentarium'
 install -d -o root -g root -m 0755 /etc/arma-exec
 ```
 
