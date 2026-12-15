@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+# PYTHON_ARGCOMPLETE_OK
 """armamentarium CLI — `armamentarium dock <session-dir>`.
 
 Dry-run by default: prints a plan and writes nothing. Add --apply to execute.
@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from typing import Dict, List
 
@@ -433,9 +434,36 @@ def cmd_desktop(args: argparse.Namespace) -> int:
         return 2
 
 
+def cmd_mcp(_: argparse.Namespace) -> int:
+    from .mcp_router.server import main as serve_stdio
+
+    serve_stdio()
+    return 0
+
+
+def cmd_completion(args: argparse.Namespace) -> int:
+    try:
+        from argcomplete import shellcode
+    except ImportError:
+        print("Install armamentarium with the [completion] extra to enable tab completion.",
+              file=sys.stderr)
+        return 2
+
+    print(shellcode(["arma", "armamentarium"], shell=args.shell), end="")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="armamentarium", description="Portable Claude Desktop sessions.")
+    p = argparse.ArgumentParser(prog="armamentarium",
+                                description="Host-side MCP, fleet tools, and Claude Desktop session roaming.")
     sub = p.add_subparsers(dest="command", required=True)
+
+    mcp = sub.add_parser("mcp", help="run Armamentarium's MCP server over stdio")
+    mcp.set_defaults(func=cmd_mcp)
+
+    completion = sub.add_parser("completion", help="print shell completion code")
+    completion.add_argument("shell", choices=["bash"])
+    completion.set_defaults(func=cmd_completion)
 
     d = sub.add_parser("dock", help="port a chat session onto this machine (dry-run by default)")
     d.add_argument("session", help="path to the source session directory (local_<uuid>/ or the short <8 hex>/ layout)")
@@ -603,7 +631,17 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: List[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    if os.environ.get("_ARGCOMPLETE"):
+        try:
+            from argcomplete import autocomplete
+        except ImportError:
+            return 1
+
+        autocomplete(parser, always_complete_options=False)
+        return 0
+
+    args = parser.parse_args(argv)
     return args.func(args)
 
 

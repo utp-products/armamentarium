@@ -27,6 +27,7 @@ arma = "armamentarium.cli:main"   # short alias: same CLI, easier to type
 arma-exec-shim = "armamentarium.exec_shim:main"
 
 [project.optional-dependencies]
+completion = ["argcomplete>=3.0"]
 dev = ["pytest>=7.0"]
 
 [tool.setuptools.packages.find]

@@ -181,8 +181,23 @@ sudo install -d -o root -g root -m 0755 /usr/local/share/armamentarium/git-hooks
 }
 ```
 
-Restart the client fully after changing its config. MCP servers keep the arguments they
-were launched with.
+You can also use `armamentarium mcp` or `arma mcp` to start the same stdio server.
+For an MCP client config, use the full path to the executable and put `mcp` in
+the arguments list. Restart the client fully after changing its config.
+
+### Bash completion
+
+Install the optional completion dependency and load the completion script:
+
+```bash
+~/.venvs/armamentarium/bin/pip install \
+  'armamentarium[completion] @ git+https://github.com/utp-products/armamentarium'
+eval "$(~/.venvs/armamentarium/bin/arma completion bash)"
+```
+
+With the CLI on your `PATH`, Tab completes subcommands and flags for both
+`arma` and `armamentarium`. For example, type `arma packages apt ` and press
+Tab. Add the `eval` line to `~/.bashrc` to enable completion in new shells.
 
 ---
 
