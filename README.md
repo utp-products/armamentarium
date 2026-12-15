@@ -1,6 +1,11 @@
 # armamentarium
 
-**Give an AI agent real access to your machines, on your terms.**
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/armamentarium-banner-github-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="assets/armamentarium-banner-github-light.png">
+  <img src="assets/armamentarium-banner-github-light.png"
+       alt="Armamentarium — Real access to your machines, on your terms.">
+</picture>
 
 armamentarium is a host-side MCP server and CLI for people who run Claude (or any MCP
 client) against their own Linux machines. It provides:
