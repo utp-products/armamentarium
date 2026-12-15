@@ -503,8 +503,10 @@ status|start|stop|restart`).
 
 - `arma fleet ls|status|enroll|heartbeat|set-master|sessions`: a small machine registry
   (presence, master designation) on the shared store.
-- `arma packages apt sync-cache [--apply]`: copies new `.deb`s from this machine's apt
-  cache into a flat offline repo and triggers its reindex. A dry run by default.
+- `arma packages apt sync-cache [--apply]`: previews new `.deb`s from this machine's
+  apt cache. With `--apply`, it copies them into the offline pool and reindexes it.
+  It skips unreadable archives and the fleet's manual-only packages (`chatgpt` and
+  `nvidia-installer`) using each archive's `Package` field.
 - `arma router status`: the router's view of its config, from the CLI.
 
 ---

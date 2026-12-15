@@ -71,12 +71,16 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
 DEFAULT_CONFIG_PATH = Path("~/.config/armamentarium/packages.json").expanduser()
+
+# Keep these package names aligned with fleet-config/bin/harvest-apt-cache.sh.
+_MANUAL_ONLY_APT_PACKAGES = {"chatgpt", "nvidia-installer"}
 
 _APT_DEFAULTS = {
     "host": None,
@@ -149,39 +153,63 @@ def apt_sync_cache(config_path: Optional[Path] = None, dry_run: bool = False,
     """rsync new .debs from this machine's apt cache to the configured
     host's fleet-offline-repo, then trigger its reindex script over ssh.
 
-    --ignore-existing means this is safe to run repeatedly / on a timer:
-    only .debs not already present on the remote are copied, and the
-    reindex is cheap (dpkg-scanpackages over the whole flat dir) so running
-    it even when nothing new landed is harmless, just a little wasteful.
+    Match fleet-config's harvest script: skip unreadable archives and
+    manual-only packages based on their Package field. Use --ignore-existing
+    to leave files already in the pool alone.
 
     dry_run=True runs rsync with --dry-run (so you see what WOULD copy) and
     skips the remote reindex entirely.
     """
     cfg = load_apt_config(config_path)
     host = cfg["host"]
-    cache_glob = str(Path(cfg["cache_dir"]).expanduser() / "*.deb")
-    remote_dest = f"{host}:{cfg['remote_repo_dir']}/"
+    cache_dir = Path(cfg["cache_dir"]).expanduser().absolute()
+    if not cache_dir.is_dir():
+        raise PackagesError(f"apt cache directory does not exist: {cache_dir}")
 
-    rsync_cmd = ["rsync", "-av", "--ignore-existing"]
+    filenames = []
+    skipped = []
+    for archive in sorted(cache_dir.glob("*.deb")):
+        if not archive.is_file():
+            continue
+        try:
+            metadata = subprocess.run(["dpkg-deb", "-f", str(archive), "Package"],
+                                      capture_output=True, text=True, timeout=timeout)
+        except FileNotFoundError as e:
+            raise PackagesError("dpkg-deb is required to inspect cached packages") from e
+        except subprocess.TimeoutExpired as e:
+            raise PackagesError(f"reading {archive.name} timed out after {timeout}s") from e
+
+        package = metadata.stdout.strip()
+        if metadata.returncode or not package:
+            skipped.append(f"Skipping {archive.name}: unreadable .deb\n")
+        elif package in _MANUAL_ONLY_APT_PACKAGES:
+            skipped.append(f"Skipping {archive.name}: manual-only package ({package})\n")
+        else:
+            filenames.append(archive.name)
+
+    skipped_output = "".join(skipped)
+    if not filenames:
+        return AptSyncResult(host, dry_run, [], None,
+                             skipped_output + "No eligible cached packages.\n")
+
+    rsync_cmd = ["rsync", "-av", "--ignore-existing", "--from0", "--files-from=-"]
     if dry_run:
         rsync_cmd.append("--dry-run")
     if cfg["ssh_identity"]:
         identity = Path(cfg["ssh_identity"]).expanduser()
-        rsync_cmd += ["-e", f"ssh -i {identity}"]
-    # Let the shell expand the glob against whatever .debs actually exist
-    # right now; rsync itself doesn't glob.
-    full_cmd = " ".join(rsync_cmd) + f" {cache_glob} {remote_dest}"
+        rsync_cmd += ["-e", f"ssh -i {shlex.quote(str(identity))}"]
+    rsync_cmd += ["--", f"{cache_dir}/", f"{host}:{cfg['remote_repo_dir']}/"]
 
     try:
-        proc = subprocess.run(full_cmd, shell=True, capture_output=True,
-                               text=True, timeout=timeout)
+        proc = subprocess.run(rsync_cmd, input="\0".join(filenames) + "\0",
+                              capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired as e:
         raise PackagesError(f"rsync to {host} timed out after {timeout}s") from e
 
     result = AptSyncResult(
         host=host, dry_run=dry_run, rsync_cmd=rsync_cmd,
         rsync_returncode=proc.returncode,
-        rsync_output=(proc.stdout or "") + (proc.stderr or ""),
+        rsync_output=skipped_output + (proc.stdout or "") + (proc.stderr or ""),
     )
 
     if proc.returncode != 0:

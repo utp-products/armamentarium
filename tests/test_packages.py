@@ -1,0 +1,79 @@
+import json
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from armamentarium import packages
+
+
+@unittest.skipUnless(shutil.which("dpkg-deb") and shutil.which("rsync"),
+                     "requires dpkg-deb and rsync")
+class TestAptSyncCache(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.cache = self.root / "apt cache"
+        self.cache.mkdir()
+        self.pool = self.root / "pool"
+        self.pool.mkdir()
+        self.config = self.root / "packages.json"
+        self.config.write_text(json.dumps({"apt": {
+            "host": "pool-host",
+            "remote_repo_dir": str(self.pool),
+            "cache_dir": str(self.cache),
+        }}))
+
+    def build_deb(self, package, filename):
+        control = self.root / package / "DEBIAN" / "control"
+        control.parent.mkdir(parents=True)
+        control.write_text(
+            f"Package: {package}\nVersion: 1\nArchitecture: all\n"
+            "Maintainer: Test <test@example.org>\nDescription: test archive\n"
+        )
+        subprocess.run(["dpkg-deb", "--build", str(control.parent.parent),
+                        str(self.cache / filename)], capture_output=True, check=True)
+
+    def test_manual_only_packages_are_skipped_by_metadata(self):
+        self.build_deb("chatgpt", "renamed desktop.deb")
+        self.build_deb("nvidia-installer", "renamed driver.deb")
+        self.build_deb("regular-package", "chatgpt-looking package.deb")
+        (self.cache / "corrupt.deb").write_text("invalid archive")
+
+        run = subprocess.run
+        reindex = []
+
+        def run_against_local_pool(argv, **kwargs):
+            if argv[0] == "rsync":
+                argv = [*argv[:-1], f"{self.pool}/"]
+            elif argv[0] == "ssh":
+                reindex.append(argv)
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            return run(argv, **kwargs)
+
+        with patch.object(packages.subprocess, "run", side_effect=run_against_local_pool):
+            preview = packages.apt_sync_cache(self.config, dry_run=True)
+            self.assertEqual(list(self.pool.iterdir()), [])
+            self.assertEqual(reindex, [])
+            self.assertIn("chatgpt-looking package.deb", preview.rsync_output)
+            self.assertIn("manual-only package (chatgpt)", preview.rsync_output)
+            self.assertIn("manual-only package (nvidia-installer)", preview.rsync_output)
+            self.assertIn("corrupt.deb: unreadable", preview.rsync_output)
+
+            packages.apt_sync_cache(self.config)
+
+        self.assertEqual([p.name for p in self.pool.iterdir()], ["chatgpt-looking package.deb"])
+        self.assertEqual(len(reindex), 1)
+
+    def test_manual_only_cache_skips_transfer_and_reindex(self):
+        self.build_deb("chatgpt", "desktop.deb")
+        with patch.object(packages.subprocess, "run", wraps=subprocess.run) as run:
+            result = packages.apt_sync_cache(self.config)
+
+        self.assertEqual([call.args[0][0] for call in run.call_args_list], ["dpkg-deb"])
+        self.assertIsNone(result.rsync_returncode)
+        self.assertIsNone(result.reindex_returncode)
+        self.assertIn("No eligible cached packages.", result.rsync_output)
