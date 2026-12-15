@@ -74,8 +74,11 @@ import os
 import re
 import shlex
 import subprocess
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from threading import Event, Thread
+from time import monotonic
 from typing import Optional
 
 DEFAULT_CONFIG_PATH = Path("~/.config/armamentarium/packages.json").expanduser()
@@ -85,6 +88,7 @@ _MANIFEST_DIRS = (
     Path("/srv/Archivum/Horreum/fleet-offline-repo/manifests"),
 )
 _MANUAL_ONLY_FILENAME = "apt-manual-only.txt"
+_PROGRESS_INTERVAL = 10
 
 _APT_DEFAULTS = {
     "host": None,
@@ -183,8 +187,34 @@ class AptSyncResult:
         }
 
 
+def _run_sync_stage(command: list[str], label: str, timeout: int,
+                    progress: Optional[Callable[[str], None]],
+                    *, input_text: Optional[str] = None) -> subprocess.CompletedProcess[str]:
+    if progress is None:
+        return subprocess.run(command, input=input_text, capture_output=True,
+                              text=True, timeout=timeout)
+
+    progress(f"{label} (timeout {timeout}s)")
+    finished = Event()
+    start = monotonic()
+
+    def report_elapsed() -> None:
+        while not finished.wait(_PROGRESS_INTERVAL):
+            progress(f"{label} — still running ({int(monotonic() - start)}s elapsed)")
+
+    reporter = Thread(target=report_elapsed, daemon=True)
+    reporter.start()
+    try:
+        return subprocess.run(command, input=input_text, capture_output=True,
+                              text=True, timeout=timeout)
+    finally:
+        finished.set()
+        reporter.join()
+
+
 def apt_sync_cache(config_path: Optional[Path] = None, dry_run: bool = False,
-                    timeout: int = 300) -> AptSyncResult:
+                   timeout: int = 300, *, reindex_timeout: Optional[int] = None,
+                   progress: Optional[Callable[[str], None]] = None) -> AptSyncResult:
     """rsync new .debs from this machine's apt cache to the configured
     host's fleet-offline-repo, then trigger its reindex script over ssh.
 
@@ -195,6 +225,11 @@ def apt_sync_cache(config_path: Optional[Path] = None, dry_run: bool = False,
     dry_run=True runs rsync with --dry-run (so you see what WOULD copy) and
     skips the remote reindex entirely.
     """
+    if reindex_timeout is None:
+        reindex_timeout = timeout
+    if reindex_timeout <= 0:
+        raise PackagesError("reindex timeout must be positive")
+
     cfg = load_apt_config(config_path)
     manual_only = _load_manual_only_packages(cfg["manual_only_manifest"])
     host = cfg["host"]
@@ -202,9 +237,15 @@ def apt_sync_cache(config_path: Optional[Path] = None, dry_run: bool = False,
     if not cache_dir.is_dir():
         raise PackagesError(f"apt cache directory does not exist: {cache_dir}")
 
+    if progress:
+        progress(f"Checking cached .debs in {cache_dir}")
     filenames = []
     skipped = []
-    for archive in sorted(cache_dir.glob("*.deb")):
+    next_update = monotonic() + _PROGRESS_INTERVAL
+    for index, archive in enumerate(sorted(cache_dir.glob("*.deb")), start=1):
+        if progress and monotonic() >= next_update:
+            progress(f"Checking cached .debs — {index - 1} entries scanned")
+            next_update = monotonic() + _PROGRESS_INTERVAL
         if not archive.is_file():
             continue
         try:
@@ -237,8 +278,9 @@ def apt_sync_cache(config_path: Optional[Path] = None, dry_run: bool = False,
     rsync_cmd += ["--", f"{cache_dir}/", f"{host}:{cfg['remote_repo_dir']}/"]
 
     try:
-        proc = subprocess.run(rsync_cmd, input="\0".join(filenames) + "\0",
-                              capture_output=True, text=True, timeout=timeout)
+        action = "Previewing" if dry_run else "Syncing"
+        proc = _run_sync_stage(rsync_cmd, f"{action} {len(filenames)} eligible .debs to {host}",
+                               timeout, progress, input_text="\0".join(filenames) + "\0")
     except subprocess.TimeoutExpired as e:
         raise PackagesError(f"rsync to {host} timed out after {timeout}s") from e
 
@@ -261,13 +303,20 @@ def apt_sync_cache(config_path: Optional[Path] = None, dry_run: bool = False,
         ssh_cmd += ["-i", str(Path(cfg["ssh_identity"]).expanduser())]
     ssh_cmd += [host, cfg["remote_reindex_cmd"]]
 
+    if progress:
+        progress("Package transfer complete")
     try:
-        reindex = subprocess.run(ssh_cmd, capture_output=True, text=True,
-                                  timeout=timeout)
+        reindex = _run_sync_stage(ssh_cmd, f"Reindexing the APT pool on {host}",
+                                  reindex_timeout, progress)
     except subprocess.TimeoutExpired as e:
+        output = "".join(part.decode(errors="replace") if isinstance(part, bytes) else part
+                         for part in (e.stdout, e.stderr) if part)
+        if output:
+            output = output.rstrip() + "\n"
         raise PackagesError(
-            f"reindex trigger on {host} timed out after {timeout}s "
-            f"(debs were still synced — rsync succeeded)"
+            f"reindex on {host} timed out after {reindex_timeout}s. Package transfer completed.\n"
+            f"{output}"
+            f"Check whether reindex is still running. To retry only the reindex: {shlex.join(ssh_cmd)}"
         ) from e
 
     result.reindex_cmd = ssh_cmd

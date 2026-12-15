@@ -4,6 +4,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from threading import Event
 from unittest.mock import patch
 
 from armamentarium import packages
@@ -80,6 +81,39 @@ class TestAptSyncCache(unittest.TestCase):
         self.assertIsNone(result.rsync_returncode)
         self.assertIsNone(result.reindex_returncode)
         self.assertIn("No eligible cached packages.", result.rsync_output)
+
+    def test_reindex_reports_progress_and_preserves_timeout_output(self):
+        self.build_deb("eligible-package", "eligible.deb")
+        run = subprocess.run
+        messages = []
+        heartbeat = Event()
+
+        def progress(message):
+            messages.append(message)
+            if message.startswith("Reindexing") and "still running" in message:
+                heartbeat.set()
+
+        def run_with_slow_reindex(argv, **kwargs):
+            if argv[0] == "rsync":
+                argv = [*argv[:-1], f"{self.pool}/"]
+                self.assertEqual(kwargs["timeout"], 300)
+            elif argv[0] == "ssh":
+                self.assertEqual(kwargs["timeout"], 900)
+                self.assertTrue(heartbeat.wait(2), "no reindex heartbeat was emitted")
+                raise subprocess.TimeoutExpired(argv, 900, output=b"Scanning pool\n")
+            return run(argv, **kwargs)
+
+        with (patch.object(packages.subprocess, "run", side_effect=run_with_slow_reindex),
+              patch.object(packages, "_PROGRESS_INTERVAL", 0.01)):
+            with self.assertRaises(packages.PackagesError) as failure:
+                packages.apt_sync_cache(self.config, reindex_timeout=900, progress=progress)
+
+        self.assertEqual([p.name for p in self.pool.iterdir()], ["eligible.deb"])
+        self.assertTrue(messages[0].startswith("Checking cached .debs"))
+        self.assertIn("Package transfer complete", messages)
+        self.assertIn("Scanning pool", str(failure.exception))
+        self.assertIn("timed out after 900s. Package transfer completed", str(failure.exception))
+        self.assertIn("ssh pool-host 'sudo /usr/local/bin/update-fleet-repo'", str(failure.exception))
 
     def test_missing_or_invalid_manifest_stops_sync(self):
         with patch.object(packages.subprocess, "run") as run:

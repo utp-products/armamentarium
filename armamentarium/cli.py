@@ -404,7 +404,10 @@ def cmd_packages(args: argparse.Namespace) -> int:
         if args.packages_surface == "apt":
             if args.apt_cmd == "sync-cache":
                 dry_run = not args.apply
-                result = packages.apt_sync_cache(dry_run=dry_run)
+                result = packages.apt_sync_cache(
+                    dry_run=dry_run, reindex_timeout=args.reindex_timeout,
+                    progress=lambda message: print(message, file=sys.stderr, flush=True),
+                )
                 print(json.dumps(result.as_dict(), indent=2))
                 if dry_run:
                     print("\n(dry run — nothing copied, remote not touched. "
@@ -625,6 +628,8 @@ def build_parser() -> argparse.ArgumentParser:
     pkasc.add_argument("--apply", action="store_true",
                         help="actually copy the .debs and trigger the remote reindex "
                              "(default: dry-run, shows what would sync)")
+    pkasc.add_argument("--reindex-timeout", type=int, default=900, metavar="SECONDS",
+                       help="wait this long for the remote reindex (default: 900)")
     pkasc.set_defaults(func=cmd_packages)
 
     return p

@@ -511,7 +511,10 @@ status|start|stop|restart`).
   `#` comments are supported. The command checks the usual fleet manifest directories.
   For another checkout, set `FLEET_MANIFESTS` to its manifests directory or set
   `apt.manual_only_manifest` in `packages.json` to the file path. A missing or
-  unreadable manifest stops the sync.
+  unreadable manifest stops the sync. Progress goes to stderr and the result goes
+  to stdout. The remote reindex has a separate 900-second deadline, configurable
+  with `--reindex-timeout SECONDS`. If it expires, the error includes the command
+  to retry the reindex after checking whether the previous run is still active.
 - `arma router status`: the router's view of its config, from the CLI.
 
 ---
